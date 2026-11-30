@@ -82,6 +82,7 @@ final class SystemData: ObservableObject {
             func num(_ s: String) -> Double { Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) ?? 0 }
             
             let artRaw = p.count > 6 ? p[6] : ""
+            let filePath = p.count > 7 ? p[7].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             var info = MusicInfo(playing: p[0] == "playing", title: p[1], artist: p[2], source: p[3],
                                  artworkURL: artRaw, position: num(p[4]), duration: num(p[5]))
             let key = "\(info.artist)|\(info.title)"
@@ -114,7 +115,12 @@ final class SystemData: ObservableObject {
                     self.fetchArtwork(artist: info.artist, title: info.title)
                 }
                 
-                self.fetchLyrics(artist: info.artist, title: info.title, duration: info.duration)
+                // Fichier perso avec un .lrc du même nom à côté → paroles locales, sinon LRCLIB.
+                if let local = Self.localLyrics(forFile: filePath) {
+                    DispatchQueue.main.async { if self.lastArtKey == key { self.lyrics = local } }
+                } else {
+                    self.fetchLyrics(artist: info.artist, title: info.title, duration: info.duration)
+                }
             }
             _ = info
         }
@@ -195,12 +201,23 @@ final class SystemData: ObservableObject {
         }.resume()
     }
 
+    /// « morceau.mp3 » → « morceau.lrc » dans le même dossier (Apple Music n'affiche pas
+    /// les paroles synchronisées des fichiers importés, OsaNotch prend le relais).
+    static func localLyrics(forFile path: String) -> [LyricLine]? {
+        guard !path.isEmpty else { return nil }
+        let lrc = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("lrc")
+        guard let raw = try? String(contentsOf: lrc, encoding: .utf8) else { return nil }
+        let lines = parseLRC(raw)
+        return lines.isEmpty ? nil : lines
+    }
+
     // Parse le format LRC : "[mm:ss.xx] texte" (plusieurs horodatages possibles par ligne).
     static func parseLRC(_ raw: String) -> [LyricLine] {
         var out: [LyricLine] = []
         for line in raw.components(separatedBy: .newlines) {
             guard let close = line.firstIndex(of: "]") else { continue }
-            let text = String(line[line.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+            var text = String(line[line.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+            if text.isEmpty { text = "♪" }   // ligne vide horodatée = pause instrumentale
             var rest = Substring(line)
             while let open = rest.firstIndex(of: "["), let end = rest.firstIndex(of: "]"), open < end {
                 let stamp = rest[rest.index(after: open)..<end]
@@ -211,7 +228,9 @@ final class SystemData: ObservableObject {
                 rest = rest[rest.index(after: end)...]
             }
         }
-        return out.filter { !$0.text.isEmpty }.sorted { $0.t < $1.t }
+        out.sort { $0.t < $1.t }
+        while out.last?.text == "♪" { out.removeLast() }   // pas de « ♪ » final qui traîne
+        return out
     }
 
     // MARK: AirPods / casque (system_profiler)
@@ -301,6 +320,10 @@ final class SystemData: ObservableObject {
                     set pos to 0
                     set dur to 0
                     set artFlag to ""
+                    set loc to ""
+                    try
+                      set loc to POSIX path of (get location of current track)
+                    end try
                     try
                       set pos to player position
                       set dur to duration of current track
@@ -315,7 +338,7 @@ final class SystemData: ObservableObject {
                         set artFlag to "local:/tmp/osa_art.jpg"
                       end if
                     end try
-                    set out to (player state as string) & "||" & (name of current track) & "||" & (artist of current track) & "||Music||" & pos & "||" & dur & "||" & artFlag
+                    set out to (player state as string) & "||" & (name of current track) & "||" & (artist of current track) & "||Music||" & pos & "||" & dur & "||" & artFlag & "||" & loc
                   end if
                 end try
               end tell
